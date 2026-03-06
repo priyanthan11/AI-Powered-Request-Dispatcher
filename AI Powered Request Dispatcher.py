@@ -1,0 +1,452 @@
+from pprint import pprint
+
+import numpy as np
+import pandas as pd
+from sklearn.utils.class_weight  import compute_class_weight
+from sklearn.model_selection import train_test_split
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, Dataset
+import transformers as T
+
+
+# Set the Device
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {DEVICE}")
+
+
+# 1.1 Preparing the instruction data
+"""
+    From raw data into a trained model begins with the first step of 'preprocessing'. This is were clean, refine and structure the dataset
+    to ensure the dispatcher learns from clear and meaningful sights. 
+"""
+# Load the dataset and remove any rows with missing values to ensure data quality
+data_path = "./data/databricks-dolly_augmented.csv"
+df = pd.read_csv(data_path).dropna().reset_index(drop=True)
+
+# Get a list of the unique category names from the 'category' column.
+unique_categories = df['category'].unique()
+
+# Print the list of unique categories to see the initial state
+print("Initial categories in the dataset:\n")
+pprint(unique_categories)
+
+# Check the first 10 data to ensure that data have been loaded successfully
+print(df.head(10))
+
+
+
+"""
+In a real-world project, we need to make strategic decisions about the target classes. The raw dataset has several granular categories.
+To create a more focused and effective dispatcher, consolidate similar categories. This common practice simplifies the classification task
+and can lead to a more robust model.
+    
+"""
+
+# Create a mapping dictionary to define how categories should be merged
+# Keys are the old category names, and values are the new, consolidated names.
+category_map={
+    "general_qa":"q_and_a",
+    "open_qa":"q_and_a",
+    "closed_qa":"q_and_a",
+    "information_extraction": "information_distillation",
+    "summarization": "information_distillation"
+}
+
+# Use the replace() method on the 'category' column to apply the mapping
+df['category'] = df['category'].replace(category_map)
+
+
+
+"""
+With final categories defined, it's time to translate them into a format the model cal understand. Convert the text categories into numeric
+'labels'. Also will create a reverse mapping dictionary, a tool that will allow to convert the model's numerical output back into human-readable
+predictions later on.
+"""
+
+# Get an array of the unique, consolidate category names.
+unique_categories = df['category'].unique()
+
+# Create a dictionary to map each category name to a unique integer ID.
+cate2id = {category: i for i, category in enumerate(unique_categories)}
+
+# Create the new 'label' column in the DataFrame by applying the mapping.
+# The .map() function efficiently converts each category name to its corresponding integer ID.
+df['label'] = df['category'].map(cate2id)
+
+# Create the reverse mapping from integer ID back to the category name.
+id2cat = {id: category for category, id in cate2id.items()}
+
+
+
+"""
+To finalize this stage of the data pipeline, you'll extract the core components, the 'instruction' texts and their corresponding numerical
+'labels', into dedicated lists, ready for the next phase.
+"""
+# Extract the 'instruction' and 'label' columns into lists
+texts = df['instruction'].tolist()
+labels = df['label'].tolist()
+
+"""
+Perform a final check. A quick look at the class distribution should confirm that the preprocessing steps were successful and show the
+final number of samples for each category
+"""
+print(f"Total samples for classification: {len(texts)}")
+print("Class distribution:")
+
+# Iterate through the category-to-ID mapping to report on each class.
+for category, label_id in cate2id.items():
+    count = labels.count(label_id)
+    print(f"  - label{label_id}: {category:<25} {count} samples")
+
+
+# Set the number of random samples to display, and random_state
+num_samples = 10
+random_state = 25
+
+# Display a sample of instruction and label pairs.
+print(df[['instruction','label']].sample(num_samples,random_state=random_state).to_string(index=False))
+
+
+## 2- Setting Up the Foundation: DistillBERT
+model_name = "distilbert-base-uncased"
+model_path = "./distilbert-local-base"
+
+# Check and download DistilBERT model
+try:
+    print("Trying to load local model....")
+    tokenizer = T.AutoTokenizer.from_pretrained(model_path)
+    model = T.AutoModel.from_pretrained(model_path)
+    print("Loaded from local storage.")
+except:
+    print("Local model not found. Downloading...")
+    tokenizer = T.AutoTokenizer.from_pretrained(model_name)
+    model = T.AutoModel.from_pretrained(model_name)
+
+    tokenizer.save_pretrained(model_path)
+    model.save_pretrained(model_path)
+    print("Downloaded and saved locally")
+
+print("Model ready.")
+
+
+# Get the number of unique classes from the 'category' column
+num_classes = df['category'].nunique()
+
+# Load the pre-trained distilBERT model and its tokenizer from the local path
+bert_tokenizer = T.AutoTokenizer.from_pretrained(model_path)
+model = T.AutoModel.from_pretrained(model_path,num_labels=num_classes)
+
+
+
+
+
+## 3 Assembling the Data Feed for Training
+
+"""
+The heart of the data pipeline will be a custom InstructionDataset. This is not going to be just a simple data container,
+but an intelligent component that will perform on-the-fly tokenizer.
+
+Everytime the training loop will request a sample, the Dataset will grab the raw text, instantly tokenize it with DistilBERT tokenizer,
+and pair it with its correct label. This "just-in-time" processing is an efficient and standard practice in modern NLP pipelines.
+"""
+
+class InstructionDataset(Dataset):
+    """
+    This is the core component, which will serve as the blueprint for preparing each individual sample for the model.
+
+    Custom PyTorch Dataset for text classification.
+
+    This Dataset class stores raw texts and their corresponding labels. It is
+    designed to work efficiently with a Hugging Face tokenizer, performing
+    tokenization on the fly for each sample when it is requested.
+
+    Args:
+        texts (list[str]): A list of raw text strings.
+        labels (list[int]): A list of integer labels corresponding to the texts.
+        tokenizer: A Hugging Face tokenizer instance used for processing text.
+
+    """
+
+    def __init__(self,texts,labels,tokenizer):
+        # Store the list of raw text strings
+        self.texts = texts
+        # Store the list of integer labels
+        self.labels = labels
+        # Store the tokenizer instance that will process the text
+        self.tokenizer = tokenizer
+
+    def __len__(self):
+        " Returns the total number of samples in the dataset. "
+        return len(self.texts)
+
+    def __getitem__(self, idx):
+        """
+        Retrieves and preprocess one sample from the dataset.
+
+        For a given index, this method fetches the corresponding text and label,
+        tokenizes the text, and returns a dictionary of tensors.
+
+        Args:
+            idx (int): The index of the sample to retrieve.
+
+        Returns:
+            dict: A dictionary containing the tokenized inputs ('input_ids',
+                  'attention_mask') and the 'labels' as tensors.
+        """
+        # Get the raw text and label for the specified index
+        text = self.texts[idx]
+        label = self.labels[idx]
+
+        # Tokenize the text. This single call handles cleaning, tokenization,
+        # conversion to numerical IDs, and truncation.
+        encoding = self.tokenizer(text,truncation=True,max_length=512)
+
+        # Add the label to the encoding dictionary and convert it to a tensor
+        encoding['labels'] = torch.tensor(label,dtype=torch.long)
+
+        return encoding
+
+
+## 3.2 Splitting Data for Training and Validation
+full_dataset = InstructionDataset(texts,labels,bert_tokenizer)
+
+## Split the dataset to 80% training and 20% validation
+train_dataset, val_dataset = train_test_split(full_dataset,test_size=0.2,random_state=42,shuffle=True)
+
+# Print the number of samples in each set to verify the split
+print(f"Training samples: {len(train_dataset)}")
+print(f"Validation samples: {len(val_dataset)}")
+
+
+## 3.3 Defining the Data Collator
+
+"""
+Before create batches: the tokens should be in same length. To train the model efficiently, each batch of data must be a uniform tensor.
+To handle this, need a component that can dynamically pad the shorter sequences so that every instruction in the batch matches the length
+of longest one. This will ensure perfectly shaped, rectangular tensors are always fed to dispatcher. 
+"""
+def create_data_collator(tokenizer):
+    """
+    Initializes and returns a data collator for dynamic padding.
+
+    Args:
+        tokenizer: A Hugging Face tokenizer instance.
+
+    Returns:
+        collator: A transformers.DataCollatorWithPadding instance.:
+    """
+
+    # Initialize the data collator
+    collator = T.DataCollatorWithPadding(tokenizer=tokenizer)
+
+    return collator
+
+# Create a few tokenized samples with different lengths to simulate a batch
+sample_1 = bert_tokenizer("AI is cooked")
+sample_1['labels'] = torch.tensor(0)
+sample_2 = bert_tokenizer("AI is cooked, so Job Market also cooked")
+sample_2['labels'] = torch.tensor(1)
+manual_batch = [sample_1, sample_2]
+
+# Initialize the data collator
+verify_function = create_data_collator(bert_tokenizer)
+
+# Print the original, un-padded 'input_ids' for each sample
+print("--- Before collator (Original input_ids")
+for i, sample in enumerate(manual_batch):
+    print(f"Sample {i+1} 'input_ids' : {sample['input_ids']}")
+
+print("\n--- After Collator (Padded and batched")
+# Pass the list of samples to the collator and inspect the result
+collated_batch = verify_function(manual_batch)
+
+# Directly print the final tensor
+print(collated_batch['input_ids'])
+
+## Create the official data_collator instance.
+data_collator = create_data_collator(bert_tokenizer)
+
+
+
+
+
+## 3.4 Constructing the Data Loaders
+"""
+So far data have been refined (Dataset) and the padding mechanism(DataCollator). Now you need to bring them together with DataLoaders.
+
+These powerful iterators are the workhorses that will serve up perfectly collated and shuffled batches to the mode, completing the
+automated bridge between the raw data and dispatcher's training loop.
+
+"""
+
+
+
+def create_dataloaders(train_dataset, val_dataset, batch_size, collate_fn):
+    """
+        Creates and returns DataLoader instances for training and validation sets.
+
+        Args:
+            train_dataset (Dataset): The training dataset.
+            val_dataset (Dataset): The validation dataset.
+            batch_size (int): The number of samples per batch.
+            collate_fn (callable): The function to merge a list of samples to form a mini-batch.
+
+        Returns:
+            tuple: A tuple containing the training DataLoader and validation DataLoader.
+        """
+    # Create the DataLoader for the training set
+    training_loader = DataLoader(train_dataset, batch_size=batch_size, collate_fn=collate_fn,shuffle=True)
+    # Create the DataLoader for validation set
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, collate_fn=collate_fn,shuffle=False)
+
+    return training_loader, val_loader
+
+# Create the DataLoaders
+batch_size = 16
+verify_function = create_dataloaders(train_dataset, val_dataset, batch_size, data_collator)
+
+# Inspecting the Train Loader
+first_train_batch = next(iter(verify_function[0]))
+print("Shape of each tensor in the train batch:")
+for key, value in first_train_batch.items():
+    print(f"  - {key}: {value.shape}")
+
+print()
+
+# Inspecting the Validation Loader
+first_val_batch = next(iter(verify_function[1]))
+print("Shape of each tensor in the validation batch:")
+for key, value in first_val_batch.items():
+    print(f"  - {key}: {value.shape}")
+
+
+
+
+## Lets create train_loader and val_loader with properly shaped batches.
+batch_size = 32
+train_loader, val_loader = create_dataloaders(train_dataset, val_dataset, batch_size, data_collator)
+
+
+#### 4 Optimizing the Fine-Tuning Process.
+"""
+With a robust data pipeline in place, lets focus to the training process itself. Simply feeding data to a model isn't enough.
+Professional-grade models are trained with smart, efficient strategies.
+
+There are two powerful techniques to elevate the fine-tuning process: 'weighted loss' to handle class imbalance and 'partial freezing'
+for faster, more efficient training. 
+"""
+
+## 4.1 Addressing Class Imbalance
+"""
+A common challenge in real-world dataset is 'class imbalance.' some categories naturally
+have more data than others if ignored, the model could become biased, favoring the most common
+instructions types and performing poorly on rare ones.
+
+To build a fair and reliable dispatcher, the imbalance must be addressed. Create function to calculate
+the 'class weights' which will strategically adjust the loss function. This tells the model
+to pay extra attention on the under-represented categories, ensuring it learns to clasify
+all instruction types with equal skill.
+"""
+def calculate_class_weights(train_dataset, device):
+    """
+       Calculates class weights for handling imbalanced datasets.
+
+       Args:
+           train_dataset (torch.utils.data.Subset):
+               The training dataset, expected to be a subset object containing
+               indices to the original dataset.
+           device (torch.device):
+               The device (e.g., 'cuda' or 'cpu') to place the final tensor on.
+
+       Returns:
+           torch.Tensor: A 1D tensor of class weights.
+       """
+    # Extract al labels from the training set to calculate class weight
+    train_labels_list = [train_dataset.dataset.labels[i] for i in train_dataset.indices]
+
+    # Calculate the class weight by using scikit-learn's utilities
+    class_weights = compute_class_weight(class_weight='balanced',classes=np.unique(train_labels_list),y=train_labels_list)
+
+    # Convert the NumPy array of weights into PyTorch tensor of type float
+    class_weights_tensor = torch.tensor(class_weights,dtype=torch.float,device=device)
+
+    return class_weights_tensor
+
+
+# Calculate the class weights for the training set
+verify_function = calculate_class_weights(train_dataset, device=DEVICE)
+
+# Display the weights alongside their corresponding category
+print("Breakdown of weights per category:")
+
+# Sort the categories by their ID to ensure the order matches the weights tensor
+sorted_categories = sorted(cate2id.items(), key=lambda item: item[1])
+
+for category, label_id in sorted_categories:
+    # .item() extracts the scalar value from the tensor
+    weight = verify_function[label_id].item()
+    print(f"  - {category:<25}: {weight:.4f}")
+
+
+
+## 4.2 Configuring the loss function
+"""
+By passing these weights directly to 'nn.CrossEntropyLoss', ensure that every time the model makes a mistake on a rare category,
+the penalty is higher. This is the mechanism that forces the dispatcher to become a more balanced and equitable classifier.
+"""
+
+# Calculate the class weights for the training set
+class_weights = calculate_class_weights(train_dataset, device=DEVICE)
+
+# Initialize the CrossEntropyLoss function with the calculated 'class_weights'
+loss_function = nn.CrossEntropyLoss(weight=class_weights)
+
+## 4.3 Implementing an Efficient Fine-Tuning Strategy
+
+"""
+Fine-tuning a language model with millions of parameters is computationally expensive and time-consuming. A more pragmatic
+and often equally effective approach is partial fine-tuning ( also known as " Parameter-efficient fine-tuning (PEFT))".
+
+The core idea is simple but powerful: Freeze the vast majority of the model's pre-trained layers, which is already have a 
+strong understanding of language, and only train the last few layers and the final classification head. This dramatically reduces
+ the number of trainable parameters, leading to significantly faster training cycles without a major sacrifice in performance. It's
+ a key strategy for developing models quickly and cost-effectively.
+"""
+
+#### 5 Partially freeze
+"""
+Steps are:
+1 - Freeze All parameters
+    1- First, loop through all the parameters in the model.
+    2- Inside the loop "freeze" 'requires_grad' attribute of each parameter.
+2 - Unfreeze the last N Transformer Layers:
+    1 - The code to unfreeze the final classification head.
+    2 - Loop from i in the range of layers to train.
+    3 - Inside the loop, select the correct layer from "transformer_layers" using negative indexing. Since the last N layers,
+    an index like [-(i +1)] will work (eg., for i =0, it gets the last layer, for i = 1, the second to last layer).
+    4 - Once the layers unfreezed, create another loop to iterate through its specific parameters and "unfreeze" their requires_grade attribute.
+"""
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
