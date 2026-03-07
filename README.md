@@ -6,7 +6,7 @@ A fine-tuned **DistilBERT** text classifier that automatically routes user instr
 
 ## Overview
 
-The Request Dispatcher is a lightweight NLP model trained to classify incoming user instructions into distinct categories. It enables intelligent routing in AI pipelines — for example, sending a creative writing request to a generative model and a summarization request to a distillation module.
+The Request Dispatcher is a lightweight NLP model trained to classify incoming user instructions into distinct categories. It enables intelligent routing in AI pipelines, for example, sending a creative writing request to a generative model and a summarization request to a distillation module.
 
 The model is built on `distilbert-base-uncased` and fine-tuned using a partial freezing strategy (PEFT-style) to keep training fast and efficient.
 
@@ -16,7 +16,7 @@ The model is built on `distilbert-base-uncased` and fine-tuned using a partial f
 
 - **Multi-class intent classification** across 5 categories
 - **Class imbalance handling** via weighted cross-entropy loss
-- **Partial fine-tuning** — only the final transformer layers and classification head are trained
+- **Partial fine-tuning** , only the final transformer layers and classification head are trained
 - **On-the-fly tokenization** using a custom `InstructionDataset`
 - **Dynamic padding** with `DataCollatorWithPadding` for efficient batching
 
