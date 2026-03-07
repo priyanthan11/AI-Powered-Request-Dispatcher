@@ -2,10 +2,13 @@ from pprint import pprint
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import f1_score
 from sklearn.utils.class_weight  import compute_class_weight
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, f1_score
 import torch
 import torch.nn as nn
+import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 import transformers as T
 
@@ -138,8 +141,8 @@ num_classes = df['category'].nunique()
 # Load the pre-trained distilBERT model and its tokenizer from the local path
 bert_tokenizer = T.AutoTokenizer.from_pretrained(model_path)
 #model = T.AutoModel.from_pretrained(model_path,num_labels=num_classes)
-model = T.AutoModelForSequenceClassification.from_pretrained(model_path)
-
+bert_model = T.AutoModelForSequenceClassification.from_pretrained(model_path,num_labels=num_classes)
+print("Model output classes:", bert_model.config.num_labels)
 
 
 
@@ -487,7 +490,7 @@ def  partially_freeze_bert_layers(model, layers_to_train=3):
 
 
 # Create a partially frozen model instance
-verify_function = partially_freeze_bert_layers(model)
+verify_function = partially_freeze_bert_layers(bert_model)
 
 # Iterate through the model's parameters to check their status
 for name, param in verify_function.named_parameters():
@@ -505,6 +508,186 @@ for name, param in verify_function.named_parameters():
     if 'classifier.weight' in name:
         print(f"\nParameter from the CLASSIFIER head: '{name}'")
         print(f"  - Trainable (requires_grad): {param.requires_grad}")
+
+
+
+## 5 Training the Dispatcher
+"""
+So far we build a robust data pipeline and prepared the model by implementing various optimizations. Now, lets orchestrate the training
+process, taking all the components meticulously built and using them to teach AI Powered Request Dispatcher how to classify the user intent.
+"""
+
+## Configure the training Run
+"""
+Before running the training loop, lets set key hyperparameters that guide the process, specifically the number of layers to train, the optimizer's
+learning rate, and the toatl number of train epochs. 
+
+
+Lets set:
+
+1 - "Layers_to_train": This control how many of the model's final transformer layers are unfrozen, balancing deeper adaptation against longer
+training times.
+    NOTE: DistilBERT has a total of 6 transformer layers.
+2 - "learning_rate": This sets the optimizer's step size, trading off faster training speed against the risk of overshooting the best solution.
+3 - num_epochs: This determines the number of full passes over the training data, balancing more thorough learning against the risk of overfitting.
+
+
+"""
+# Set the number of final transformer layers to unfreeze for training.
+layer_to_train = 1
+# Set the learning rate for the optimizer
+learning_rate = 0.00001
+# Set the total number of training epochs
+num_epochs = 10
+
+
+"""
+with the configuration validated, call the partially_freeze_bert_layers function. It creates the partial_finetune_model, a model instance
+with the specific layers unfrozen, which is now full prepared for the training loop.
+
+Since the dataset is imbalanced, the target is to reach a validation loss below 0.7 and a validation F1 score of 0.8 or more.
+"""
+
+partial_finetune_model = partially_freeze_bert_layers(bert_model,layers_to_train=layer_to_train)
+
+##############################################################
+#                       Training Loop                        #
+##############################################################
+
+# Define Training Loop Function
+def training_loop(model,train_loader,val_loader,loss_function,learning_rate,num_epochs,device):
+    # Move the model to device
+    model.to(device)
+
+    # Optimizer
+    optimizer = optim.Adam(filter(lambda p: p.requires_grad, model.parameters()),lr=learning_rate)
+
+    for epoch in range(num_epochs):
+        #########################
+        #      Training         #
+        #########################
+        model.train()
+        total_train_loss  = 0
+
+        for batch in train_loader:
+            input_id = batch['input_ids'].to(device)
+            attention_mask = batch['attention_mask'].to(device)
+            labels = batch['labels'].to(device)
+
+            optimizer.zero_grad()
+
+            outputs = model(input_id,attention_mask=attention_mask)
+
+            logits = outputs.logits
+
+            loss = loss_function(logits,labels)
+
+            loss.backward()
+
+            optimizer.step()
+
+            total_train_loss += loss.item()
+        avg_train_loss = total_train_loss / len(train_loader)
+
+        ##############################
+        #       Validation           #
+        ##############################
+
+        model.eval()
+
+        total_val_loss = 0
+        all_preds = []
+        all_labels = []
+
+        with torch.no_grad():
+            for batch in val_loader:
+                input_ids = batch['input_ids'].to(device)
+                attention_mask = batch['attention_mask'].to(device)
+                labels = batch['labels'].to(device)
+
+                outputs = model(input_ids,attention_mask=attention_mask)
+                logits = outputs.logits
+                loss = loss_function(logits,labels)
+                total_val_loss += loss.item()
+
+                preds = torch.argmax(logits, dim=1)
+
+                all_preds.extend(preds.cpu().numpy())
+                all_labels.extend(labels.cpu().numpy())
+            avg_val_loss = total_val_loss / len(val_loader)
+
+            val_accuracy = accuracy_score(all_labels, all_preds)
+            val_f1 = f1_score(all_labels, all_preds,average="weighted")
+            print(f"\nEpoch {epoch + 1}/{num_epochs}")
+            print(f"Train Loss: {avg_train_loss:.4f}")
+            print(f"Val Loss:   {avg_val_loss:.4f}")
+            print(f"Val Acc:    {val_accuracy:.4f}")
+            print(f"Val F1:     {val_f1:.4f}")
+
+            # Save final results
+    results = {
+        "val_loss": avg_val_loss,
+        "val_accuracy": val_accuracy,
+        "val_f1": val_f1
+    }
+    return model, results
+
+
+
+
+
+
+trained_fine_tuned_bert, partial_results = training_loop(
+    model=partial_finetune_model,
+    train_loader=train_loader,
+    val_loader=val_loader,
+    loss_function=loss_function,
+    learning_rate=learning_rate,
+    num_epochs=num_epochs,
+    device=DEVICE
+)
+
+# Display the results
+print("Final Validation Metrics")
+print(f"\nLoss:       {partial_results['val_loss']:.4f}")
+print(f"Accuracy:   {partial_results['val_accuracy']:.4f}")
+print(f"F1:         {partial_results['val_f1']:.4f}\n")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
