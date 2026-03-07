@@ -1,4 +1,4 @@
-# 🤖 AI-Powered Request Dispatcher
+# AI-Powered Request Dispatcher
 
 A fine-tuned **DistilBERT** text classifier that automatically routes user instructions to the correct processing pipeline based on intent. Built with PyTorch and Hugging Face Transformers.
 
@@ -24,13 +24,13 @@ The model is built on `distilbert-base-uncased` and fine-tuned using a partial f
 
 ## Categories
 
-| Label | Category | Description |
-|-------|----------|-------------|
-| `q_and_a` | Question & Answer | General, open, and closed QA |
-| `classification` | Classification | Label or categorize input |
-| `information_distillation` | Info Distillation | Summarization and extraction |
-| `brainstorming` | Brainstorming | Ideation and creative suggestions |
-| `creative_writing` | Creative Writing | Stories, poems, and other creative output |
+| Label                      | Category          | Description                               |
+| -------------------------- | ----------------- | ----------------------------------------- |
+| `q_and_a`                  | Question & Answer | General, open, and closed QA              |
+| `classification`           | Classification    | Label or categorize input                 |
+| `information_distillation` | Info Distillation | Summarization and extraction              |
+| `brainstorming`            | Brainstorming     | Ideation and creative suggestions         |
+| `creative_writing`         | Creative Writing  | Stories, poems, and other creative output |
 
 > `general_qa`, `open_qa`, `closed_qa` → merged into `q_and_a`  
 > `information_extraction`, `summarization` → merged into `information_distillation`
@@ -67,6 +67,7 @@ python dispatcher.py
 ```
 
 The script will:
+
 1. Load and preprocess the dataset
 2. Download (or load) DistilBERT locally
 3. Split data into 80/20 train/validation sets
@@ -93,15 +94,15 @@ print(predicted)  # → "creative_writing"
 
 ## Training Configuration
 
-| Hyperparameter | Value |
-|----------------|-------|
-| Base model | `distilbert-base-uncased` |
+| Hyperparameter | Value                                      |
+| -------------- | ------------------------------------------ |
+| Base model     | `distilbert-base-uncased`                  |
 | Layers trained | Last 1 transformer layer + classifier head |
-| Learning rate | `1e-5` |
-| Epochs | `15` |
-| Batch size | `32` |
-| Loss function | `CrossEntropyLoss` (weighted) |
-| Optimizer | `Adam` |
+| Learning rate  | `1e-5`                                     |
+| Epochs         | `15`                                       |
+| Batch size     | `32`                                       |
+| Loss function  | `CrossEntropyLoss` (weighted)              |
+| Optimizer      | `Adam`                                     |
 
 > DistilBERT has **6 transformer layers** in total. Adjust `layers_to_train` to unfreeze more layers for deeper adaptation.
 
@@ -109,10 +110,10 @@ print(predicted)  # → "creative_writing"
 
 ## Target Metrics
 
-| Metric | Target |
-|--------|--------|
-| Validation Loss | < 0.7 |
-| Validation F1 (weighted) | ≥ 0.8 |
+| Metric                   | Target |
+| ------------------------ | ------ |
+| Validation Loss          | < 0.7  |
+| Validation F1 (weighted) | ≥ 0.8  |
 
 ---
 
