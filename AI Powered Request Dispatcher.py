@@ -116,12 +116,14 @@ model_path = "./distilbert-local-base"
 try:
     print("Trying to load local model....")
     tokenizer = T.AutoTokenizer.from_pretrained(model_path)
-    model = T.AutoModel.from_pretrained(model_path)
+    #model = T.AutoModel.from_pretrained(model_path)
+    model = T.AutoModelForSequenceClassification.from_pretrained(model_path)
     print("Loaded from local storage.")
 except:
     print("Local model not found. Downloading...")
     tokenizer = T.AutoTokenizer.from_pretrained(model_name)
-    model = T.AutoModel.from_pretrained(model_name)
+    #model = T.AutoModel.from_pretrained(model_name)
+    model = T.AutoModelForSequenceClassification.from_pretrained(model_name)
 
     tokenizer.save_pretrained(model_path)
     model.save_pretrained(model_path)
@@ -135,7 +137,8 @@ num_classes = df['category'].nunique()
 
 # Load the pre-trained distilBERT model and its tokenizer from the local path
 bert_tokenizer = T.AutoTokenizer.from_pretrained(model_path)
-model = T.AutoModel.from_pretrained(model_path,num_labels=num_classes)
+#model = T.AutoModel.from_pretrained(model_path,num_labels=num_classes)
+model = T.AutoModelForSequenceClassification.from_pretrained(model_path)
 
 
 
@@ -209,10 +212,17 @@ class InstructionDataset(Dataset):
 
 
 ## 3.2 Splitting Data for Training and Validation
-full_dataset = InstructionDataset(texts,labels,bert_tokenizer)
+#full_dataset = InstructionDataset(texts,labels,bert_tokenizer)
 
 ## Split the dataset to 80% training and 20% validation
-train_dataset, val_dataset = train_test_split(full_dataset,test_size=0.2,random_state=42,shuffle=True)
+#train_dataset, val_dataset = train_test_split(full_dataset,test_size=0.2,random_state=42,shuffle=True)
+
+train_texts, val_texts, train_labels, val_labels = train_test_split(texts,labels,test_size=0.2,random_state=42,shuffle=True,stratify=labels)
+
+train_dataset = InstructionDataset(train_texts,train_labels,bert_tokenizer)
+val_dataset = InstructionDataset(val_texts,val_labels,bert_tokenizer)
+
+
 
 # Print the number of samples in each set to verify the split
 print(f"Training samples: {len(train_dataset)}")
@@ -362,8 +372,10 @@ def calculate_class_weights(train_dataset, device):
        Returns:
            torch.Tensor: A 1D tensor of class weights.
        """
-    # Extract al labels from the training set to calculate class weight
-    train_labels_list = [train_dataset.dataset.labels[i] for i in train_dataset.indices]
+    # Extract all labels from the training set to calculate class weight
+    #train_labels_list = [train_dataset.dataset.labels[i] for i in train_dataset.indices]
+    train_labels_list = train_dataset.labels
+
 
     # Calculate the class weight by using scikit-learn's utilities
     class_weights = compute_class_weight(class_weight='balanced',classes=np.unique(train_labels_list),y=train_labels_list)
@@ -428,9 +440,71 @@ Steps are:
     4 - Once the layers unfreezed, create another loop to iterate through its specific parameters and "unfreeze" their requires_grade attribute.
 """
 
+def  partially_freeze_bert_layers(model, layers_to_train=3):
+    """
+        Freezes all but the last N transformer layers and the classification head
+        of a DistilBERT model. The model is modified in-place.
+
+        Args:
+            model (transformers.DistilBertForSequenceClassification):
+                The DistilBERT model to modify.
+
+            layers_to_train (int):
+                The number of final transformer layers to unfreeze for training.
+
+        Returns:
+            transformers.DistilBertForSequenceClassification:
+                The same model instance, now modified with the specified layers
+                unfrozen.
+        """
+
+    # Freeze all the model's parameters
+    for param in model.parameters():
+        # Freeze the parameter
+        param.requires_grad = False
+
+    # Get reference to the list of transformer layers in the model
+    transformer_layers = model.distilbert.transformer.layer
+
+    # Loop through the ' Layers to train' times to unfreeze the specified number of final layers.
+    for i in range(layers_to_train):
+        # Use negative indexing to select layers from the end of the list.
+        layer_to_unfreeze = transformer_layers[-(i + 1)]
+
+        # Iterate through all parameters "within the selected layer"
+        for param in layer_to_unfreeze.parameters():
+            # Unfreeze the parameter.
+            param.requires_grad = True
 
 
+    # Unfreeze the final classification head
+    for param in model.pre_classifier.parameters():
+        param.requires_grad = True
+    for param in model.classifier.parameters():
+        param.requires_grad = True
 
+    return model
+
+
+# Create a partially frozen model instance
+verify_function = partially_freeze_bert_layers(model)
+
+# Iterate through the model's parameters to check their status
+for name, param in verify_function.named_parameters():
+    # Check a parameter from an early, frozen layer
+    if 'layer.0.attention.q_lin.weight' in name:
+        print(f"Parameter from an EARLY layer: '{name}'")
+        print(f"  - Trainable (requires_grad): {param.requires_grad}")
+
+    # Check a parameter from a later, unfrozen layer
+    if 'layer.4.attention.q_lin.weight' in name:
+        print(f"\nParameter from a LATE layer: '{name}'")
+        print(f"  - Trainable (requires_grad): {param.requires_grad}")
+
+    # Check a parameter from the final classification head
+    if 'classifier.weight' in name:
+        print(f"\nParameter from the CLASSIFIER head: '{name}'")
+        print(f"  - Trainable (requires_grad): {param.requires_grad}")
 
 
 
