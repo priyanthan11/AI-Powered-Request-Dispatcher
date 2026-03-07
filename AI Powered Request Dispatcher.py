@@ -1,5 +1,5 @@
 from pprint import pprint
-
+import os
 import numpy as np
 import pandas as pd
 from sklearn.metrics import f1_score
@@ -538,7 +538,7 @@ layer_to_train = 1
 # Set the learning rate for the optimizer
 learning_rate = 0.00001
 # Set the total number of training epochs
-num_epochs = 10
+num_epochs = 15
 
 
 """
@@ -656,20 +656,87 @@ print(f"F1:         {partial_results['val_f1']:.4f}\n")
 
 
 
+## Testing the Dispatcher on Unseen Instructions
+test_data = {
+"q_and_a": [
+        {"instruction": "Explain the main stages of the water cycle.", "expected": "q_and_a"},
+        {"instruction": "What is the historical significance of the Magna Carta?", "expected": "q_and_a"}
+    ],
+    "classification": [
+        {"instruction": "Is this movie review positive or negative? 'The plot was amazing and the acting was superb!'", "expected": "classification"},
+        {"instruction": "Is a tomato a fruit or a vegetable?", "expected": "classification"}
+    ],
+    "information_distillation": [
+        {"instruction": "Summarize the main arguments of the article on climate change from this text.", "expected": "information_distillation"},
+        {"instruction": "Pull out all the dates mentioned in the following project timeline.", "expected": "information_distillation"}
+    ],
+    "brainstorming": [
+        {"instruction": "Come up with some catchy slogans for a new brand of eco-friendly sneakers.", "expected": "brainstorming"},
+        {"instruction": "Suggest some team-building activities for a company retreat.", "expected": "brainstorming"}
+    ],
+    "creative_writing": [
+        {"instruction": "Write a short story about a robot who discovers music.", "expected": "creative_writing"},
+        {"instruction": "Compose a haiku about a rainy day.", "expected": "creative_writing"}
+    ]
+}
+
+
+def predict_category(model,tokenizer,text,device,id2cat,max_length=128):
+
+    # Put the model in evaluation mode
+    model.eval()
+
+    # Tokenize the input text
+    encoding = tokenizer(text,return_tensors="pt",padding=True,truncation=True,max_length=max_length)
+
+    # Move tensors to DEVICE
+    input_ids = encoding["input_ids"].to(device)
+    attention_mask = encoding["attention_mask"].to(device)
+
+    # Disable Gradient computation
+    with torch.no_grad():
+
+        outputs = model(input_ids,attention_mask=attention_mask)
+
+        logits = outputs.logits
+
+        # Get predicted class id
+        predicted_ids = torch.argmax(logits, dim=-1).item()
+
+    # Convert id  to category lable
+    predicted_category = id2cat[predicted_ids]
+
+    return predicted_category
 
 
 
 
 
+### Testing
+print("------------- Testing Dispatcher on New data------------------")
+
+# Loop through each category and its list of examples in the dictionary
+for category, examples in test_data.items():
+    print(f" -- Category: {category} -----")
+    for example in examples:
+        instruction = example["instruction"]
+        expected = example["expected"]
 
 
+        # Get the model's prediction for the instruction.
+        prediction = predict_category(trained_fine_tuned_bert,tokenizer,instruction,DEVICE,id2cat)
 
+        # Check if the predicted was correct and set the result string
+        if prediction == expected:
+            result = "Correct!"
+        else:
+            result = "Incorrect!"
 
-
-
-
-
-
+        # Print the results in the desired format.
+        print(f"Instruction: '{instruction}'")
+        print(f"Expected:    {expected}")
+        print(f"Predicted:   {prediction}")
+        print(f"Result:      {result}\n")
 
 
 
